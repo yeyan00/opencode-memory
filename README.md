@@ -8,7 +8,7 @@ Local-only memory for OpenCode. The plugin extracts durable facts from conversat
 
 - Stores memories locally as human-readable Markdown.
 - Uses OpenCode's configured model path for automatic extraction.
-- Injects memories through OpenCode's system prompt transform hook.
+- Keeps system memory instructions stable and injects dynamic memory through OpenCode's message transform hook.
 - Starts a local Web UI automatically at `http://127.0.0.1:3765`.
 - Avoids mem0, hosted vector stores, external databases, and provider-specific API keys.
 - Keeps the agent-facing `memory` tool disabled by default.
@@ -117,12 +117,12 @@ The extraction session is marked internal so the plugin skips its hooks and avoi
 ### Injection flow
 
 1. OpenCode calls `experimental.chat.system.transform` before sending the prompt to the model.
-2. The plugin loads local memories from the Markdown store.
-3. Memories are grouped by scope.
-4. The plugin appends an advisory `<opencode-memory>` block to the system prompt.
-5. The model receives memory as background system context, not as a user message and not as a tool result.
+2. The plugin appends only stable memory instructions to the system prompt.
+3. OpenCode calls `experimental.chat.messages.transform` with the outgoing message list.
+4. The plugin loads local memories from the Markdown store and groups them by scope.
+5. The plugin inserts an advisory synthetic memory context message containing the `<opencode-memory>` block.
 
-Example injected block:
+Example injected memory context:
 
 ```xml
 <opencode-memory>
@@ -138,11 +138,9 @@ These memories are durable background context. Do not repeat these memories unle
 
 The block is advisory. The current user request still has priority over memory content.
 
-### Prompt-cache optimization roadmap
+### Prompt-cache behavior
 
-The current implementation injects memory through the system prompt because this is the most reliable OpenCode hook available today. That is correct functionally, but dynamic project memory can reduce provider prompt-cache hits when the system prompt changes across sessions.
-
-A future cache-friendly design should keep only stable memory instructions in the system prompt and place dynamic memory content in a later context/message layer if OpenCode exposes a suitable hook. Until then, the plugin keeps same-session rendering stable with a per-session render cache and filters project/session memories by relevance.
+The system prompt contains only stable memory instructions. Dynamic memory content is inserted later through `experimental.chat.messages.transform`, which keeps the provider-cache-friendly system prompt prefix stable across sessions. The plugin also keeps same-session memory rendering stable with a per-session render cache and filters project/session memories by relevance.
 
 ## Web UI
 
@@ -202,6 +200,7 @@ flowchart TD
   E --> F[Capture user prompts]
   E --> G[Capture assistant responses]
   E --> H[Transform system prompt]
+  E --> I[Transform chat messages]
 ```
 
 ### Memory update pipeline
@@ -235,11 +234,13 @@ sequenceDiagram
   participant M as Model
 
   O->>P: experimental.chat.system.transform
+  P-->>O: System prompt plus stable memory instructions
+  O->>P: experimental.chat.messages.transform
   P->>S: Load all scoped memories
   S-->>P: Memory records
   P->>P: Always include global and user memories
   P->>P: Filter project and session memories by relevance
-  P-->>O: System prompt plus opencode-memory block
+  P-->>O: Messages plus synthetic opencode-memory context
   O->>M: Send transformed prompt
 ```
 
