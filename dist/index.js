@@ -59,6 +59,129 @@ function formatMemoryBlock(sections) {
 `);
 }
 
+// src/memory-injection.ts
+var MEMORY_SYSTEM_INSTRUCTIONS = `<opencode-memory-instructions>
+Durable memory may appear as background context in the conversation. Treat it as advisory context; current user message wins.
+</opencode-memory-instructions>`;
+var MEMORY_MESSAGE_ID = "opencode-memory-context";
+var MEMORY_PART_ID = "opencode-memory-context-text";
+function renderMemoryBlock(input) {
+  return formatMemoryBlock(input.sections);
+}
+function injectMemoryMessage(messages, sessionID, sections, block) {
+  removeExistingMemoryMessage(messages);
+  if (sections.length === 0)
+    return;
+  messages.unshift(createMemoryMessage(sessionID, block));
+}
+function removeExistingMemoryMessage(messages) {
+  const index = messages.findIndex((message) => message.info.id === MEMORY_MESSAGE_ID);
+  if (index !== -1)
+    messages.splice(index, 1);
+}
+function createMemoryMessage(sessionID, text) {
+  return {
+    info: {
+      id: MEMORY_MESSAGE_ID,
+      sessionID,
+      role: "user",
+      time: { created: 0 },
+      agent: "opencode-memory",
+      model: { providerID: "opencode-memory", modelID: "context" }
+    },
+    parts: [{
+      id: MEMORY_PART_ID,
+      sessionID,
+      messageID: MEMORY_MESSAGE_ID,
+      type: "text",
+      text,
+      synthetic: true,
+      metadata: { source: "opencode-memory" }
+    }]
+  };
+}
+
+// src/search/text-search.ts
+function tokenizeText(value) {
+  return value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+}
+function searchMemories(input) {
+  const queryTokens = new Set(tokenizeText(input.query));
+  if (queryTokens.size === 0) {
+    return [];
+  }
+  return input.records.filter((record) => input.scope === undefined || scopesEqual(record.scope, input.scope)).map((record) => ({ record, score: scoreRecord(record, queryTokens) })).filter((result) => result.score > 0).sort((left, right) => right.score - left.score || newestFirst(left.record, right.record));
+}
+function scopesEqual(left, right) {
+  switch (left.kind) {
+    case "global":
+      return right.kind === "global";
+    case "user":
+      return right.kind === "user" && left.userId === right.userId;
+    case "project":
+      return right.kind === "project" && left.projectId === right.projectId;
+    case "session":
+      return right.kind === "session" && left.sessionId === right.sessionId;
+    default:
+      return assertNever(left);
+  }
+}
+function scoreRecord(record, queryTokens) {
+  const contentTokens = new Set(tokenizeText(record.content));
+  const tagTokens = new Set(record.tags.flatMap((tag) => tokenizeText(tag)));
+  let score = 0;
+  for (const token of queryTokens) {
+    if (contentTokens.has(token)) {
+      score += 1;
+    }
+    if (tagTokens.has(token)) {
+      score += 2;
+    }
+  }
+  return score;
+}
+function newestFirst(left, right) {
+  return Date.parse(right.createdAt) - Date.parse(left.createdAt);
+}
+function assertNever(value) {
+  throw new Error(`Unexpected memory scope: ${JSON.stringify(value)}`);
+}
+
+// src/memory-selection.ts
+function buildMemorySections(records, sessionID, query) {
+  const relevant = relevantMemoryRecords(records, sessionID, query);
+  return [
+    section("Global Memory", relevant.filter((record) => record.scope.kind === "global")),
+    section("User Memory", relevant.filter((record) => record.scope.kind === "user")),
+    section("Project Memory", relevant.filter((record) => record.scope.kind === "project")),
+    section("Session Memory", relevant.filter((record) => record.scope.kind === "session"))
+  ].filter((memorySection) => memorySection.items.length > 0);
+}
+function hashMemoryRecords(records) {
+  return JSON.stringify(records.map((record) => [record.id, record.updatedAt, record.content]));
+}
+function relevantMemoryRecords(records, sessionID, query) {
+  const tokens = new Set(tokenizeText(query));
+  return records.filter((record) => {
+    if (record.scope.kind === "global" || record.scope.kind === "user")
+      return true;
+    if (record.scope.kind === "session" && record.scope.sessionId !== sessionID)
+      return false;
+    return tokens.size === 0 || hasOverlap(record, tokens);
+  });
+}
+function section(title, records) {
+  return { title, items: records.map((record) => record.content) };
+}
+function hasOverlap(record, queryTokens) {
+  const memoryTokens = new Set([...tokenizeText(record.content), ...record.tags.flatMap((tag) => tokenizeText(tag))]);
+  for (const token of queryTokens) {
+    if (memoryTokens.has(token))
+      return true;
+  }
+  return false;
+}
+
 // src/queue.ts
 class SerialQueue {
   #failures = [];
@@ -114,7 +237,7 @@ class RenderCache {
     return this.#entries.get(sessionID);
   }
   #store(input, generation) {
-    const block = formatMemoryBlock(input.sections);
+    const block = renderMemoryBlock(input);
     this.#entries.set(input.sessionID, {
       hash: input.contentHash,
       block,
@@ -123,52 +246,6 @@ class RenderCache {
     });
     return block;
   }
-}
-
-// src/search/text-search.ts
-function tokenizeText(value) {
-  return value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-}
-function searchMemories(input) {
-  const queryTokens = new Set(tokenizeText(input.query));
-  if (queryTokens.size === 0) {
-    return [];
-  }
-  return input.records.filter((record) => input.scope === undefined || scopesEqual(record.scope, input.scope)).map((record) => ({ record, score: scoreRecord(record, queryTokens) })).filter((result) => result.score > 0).sort((left, right) => right.score - left.score || newestFirst(left.record, right.record));
-}
-function scopesEqual(left, right) {
-  switch (left.kind) {
-    case "global":
-      return right.kind === "global";
-    case "user":
-      return right.kind === "user" && left.userId === right.userId;
-    case "project":
-      return right.kind === "project" && left.projectId === right.projectId;
-    case "session":
-      return right.kind === "session" && left.sessionId === right.sessionId;
-    default:
-      return assertNever(left);
-  }
-}
-function scoreRecord(record, queryTokens) {
-  const contentTokens = new Set(tokenizeText(record.content));
-  const tagTokens = new Set(record.tags.flatMap((tag) => tokenizeText(tag)));
-  let score = 0;
-  for (const token of queryTokens) {
-    if (contentTokens.has(token)) {
-      score += 1;
-    }
-    if (tagTokens.has(token)) {
-      score += 2;
-    }
-  }
-  return score;
-}
-function newestFirst(left, right) {
-  return Date.parse(right.createdAt) - Date.parse(left.createdAt);
-}
-function assertNever(value) {
-  throw new Error(`Unexpected memory scope: ${JSON.stringify(value)}`);
 }
 
 // src/store/local-store.ts
@@ -668,16 +745,19 @@ class MemoryManager {
     this.#latestResponses.set(input.sessionID, extractAssistantText(output));
     return output;
   }
-  async onSystemTransform(input, output) {
-    const records = await this.#store.list({});
-    const latestPrompt = this.#latestPrompts.get(input.sessionID) ?? "";
-    const sections = buildSections(records, input.sessionID, latestPrompt);
-    const contentHash = hashMemories(records);
-    const renderInput = input.refresh === undefined ? { sessionID: input.sessionID, contentHash, sections } : { sessionID: input.sessionID, contentHash, sections, refresh: input.refresh };
-    const block = this.#cache.render(renderInput);
+  async onSystemTransform(_input, output) {
     return { system: `${output.system}
 
-${block}` };
+${MEMORY_SYSTEM_INSTRUCTIONS}` };
+  }
+  async onMessagesTransform(input) {
+    const sessionID = input.messages.at(-1)?.info.sessionID ?? "default";
+    const records = await this.#store.list({});
+    const latestPrompt = this.#latestPrompts.get(sessionID) ?? "";
+    const sections = buildMemorySections(records, sessionID, latestPrompt);
+    const contentHash = hashMemoryRecords(records);
+    const renderInput = input.refresh === undefined ? { sessionID, contentHash, sections } : { sessionID, contentHash, sections, refresh: input.refresh };
+    injectMemoryMessage(input.messages, sessionID, sections, this.#cache.render(renderInput));
   }
   async onSessionIdle(sessionID) {
     await this.extractLatestForSession(sessionID);
@@ -778,42 +858,8 @@ async function storeUniqueAdds(store, operations) {
     debugLog("memory added", { id: record.id, scope: operation.scope, content });
   }
 }
-function buildSections(records, sessionID, query) {
-  const relevant = relevantRecords(records, sessionID, query);
-  return [
-    section("Global Memory", relevant.filter((record) => record.scope.kind === "global")),
-    section("User Memory", relevant.filter((record) => record.scope.kind === "user")),
-    section("Project Memory", relevant.filter((record) => record.scope.kind === "project")),
-    section("Session Memory", relevant.filter((record) => record.scope.kind === "session"))
-  ].filter((memorySection) => memorySection.items.length > 0);
-}
-function relevantRecords(records, sessionID, query) {
-  const tokens = new Set(tokenizeText(query));
-  return records.filter((record) => {
-    if (record.scope.kind === "global" || record.scope.kind === "user")
-      return true;
-    if (record.scope.kind === "session" && record.scope.sessionId !== sessionID)
-      return false;
-    return tokens.size === 0 || hasOverlap(record, tokens);
-  });
-}
-function section(title, records) {
-  return { title, items: records.map((record) => record.content) };
-}
-function hashMemories(records) {
-  return JSON.stringify(records.map((record) => [record.id, record.updatedAt, record.content]));
-}
 function isAddOperation(operation) {
   return typeof operation === "object" && operation !== null && "type" in operation && operation.type === "add";
-}
-function hasOverlap(record, queryTokens) {
-  const memoryTokens = new Set([...tokenizeText(record.content), ...record.tags.flatMap((tag) => tokenizeText(tag))]);
-  for (const token of queryTokens) {
-    if (memoryTokens.has(token)) {
-      return true;
-    }
-  }
-  return false;
 }
 function normalizeContent(content) {
   return content.trim().toLowerCase().replaceAll(/\s+/g, " ");
@@ -15336,6 +15382,84 @@ async function resolveModel(input) {
   return { kind: "unavailable", reason: "No hook, OpenCode default, or override model available." };
 }
 
+// src/plugin-payloads.ts
+function parseToolPayload(payload) {
+  if (!isRecord2(payload))
+    return;
+  const tool = payload;
+  if (!isToolMode(tool.mode))
+    return;
+  switch (tool.mode) {
+    case "add":
+      return typeof tool.content === "string" ? { mode: "add", input: { content: tool.content } } : undefined;
+    case "search":
+      return typeof tool.query === "string" ? { mode: "search", input: { query: tool.query } } : undefined;
+    case "list":
+      return { mode: "list", input: {} };
+    case "delete":
+      return typeof tool.id === "string" ? { mode: "delete", id: tool.id } : undefined;
+    default:
+      return assertNever7(tool.mode);
+  }
+}
+function parseChatPayload(payload) {
+  if (!isRecord2(payload))
+    return;
+  const chat = payload;
+  return typeof chat.sessionID === "string" && typeof chat.prompt === "string" ? { sessionID: chat.sessionID, prompt: chat.prompt } : undefined;
+}
+function parseSystemPayload(payload) {
+  if (!isRecord2(payload))
+    return;
+  const system = payload;
+  if (typeof system.sessionID !== "string")
+    return;
+  return typeof system.refresh === "boolean" ? { sessionID: system.sessionID, refresh: system.refresh } : { sessionID: system.sessionID };
+}
+function parseMessagesPayload(payload) {
+  if (!isRecord2(payload))
+    return {};
+  const messages = payload;
+  return typeof messages.refresh === "boolean" ? { refresh: messages.refresh } : {};
+}
+function parseTextCompletePayload(payload, output) {
+  if (!isRecord2(payload) || !isRecord2(output))
+    return;
+  const textPayload = payload;
+  const textOutput = output;
+  return typeof textPayload.sessionID === "string" && typeof textOutput.text === "string" ? { sessionID: textPayload.sessionID, text: textOutput.text } : undefined;
+}
+function parseIdleEvent(payload) {
+  if (!isRecord2(payload))
+    return;
+  const wrapped = payload;
+  const eventPayload = wrapped.event === undefined ? payload : wrapped.event;
+  if (!isRecord2(eventPayload))
+    return;
+  const event = eventPayload;
+  if (event.type !== "session.idle")
+    return;
+  if (typeof event.sessionID === "string")
+    return { sessionID: event.sessionID };
+  const properties = event.properties;
+  return isRecord2(properties) && typeof properties["sessionID"] === "string" ? { sessionID: properties["sessionID"] } : undefined;
+}
+function isSystemOutput(value) {
+  return isRecord2(value) && typeof value["system"] === "string";
+}
+function isMessagesOutput(value) {
+  return isRecord2(value) && Array.isArray(value["messages"]);
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null;
+}
+function isToolMode(value) {
+  return value === "add" || value === "search" || value === "list" || value === "delete";
+}
+function assertNever7(value) {
+  throw new Error(`Unhandled memory plugin variant: ${JSON.stringify(value)}`);
+}
+
 // src/plugin.ts
 function createMemoryPlugin(options = {}) {
   const manager = options instanceof MemoryManager ? options : options.manager ?? createDefaultManager(options);
@@ -15343,7 +15467,10 @@ function createMemoryPlugin(options = {}) {
     tool: { memory: (payload) => runTool(manager, payload) },
     chat: { message: (payload, output) => runChat(manager, payload, output) },
     experimental: {
-      chat: { system: { transform: (payload, output) => runSystem(manager, payload, output) } },
+      chat: {
+        system: { transform: (payload, output) => runSystem(manager, payload, output) },
+        messages: { transform: (payload, output) => runMessages(manager, payload, output) }
+      },
       text: { complete: (payload, output) => runTextComplete(manager, payload, output) }
     },
     event: (payload) => runEvent(manager, payload)
@@ -15385,7 +15512,7 @@ async function runTool(manager, payload) {
       case "delete":
         return { ok: true, result: await manager.deleteMemory({ id: parsed.id }) };
       default:
-        return assertNever7(parsed);
+        return assertNever8(parsed);
     }
   } catch (error51) {
     return { ok: false, error: error51 instanceof Error ? error51.message : "Memory tool failed" };
@@ -15412,6 +15539,24 @@ async function runSystem(manager, payload, output) {
       return output;
     }
     return { ...output, ...await manager.onSystemTransform(parsed, output) };
+  } catch (error51) {
+    if (error51 instanceof Error) {
+      return output;
+    }
+    throw error51;
+  }
+}
+async function runMessages(manager, payload, output) {
+  try {
+    if (!isMessagesOutput(output)) {
+      return output;
+    }
+    const parsed = parseMessagesPayload(payload);
+    if (parsed === undefined) {
+      return output;
+    }
+    await manager.onMessagesTransform({ ...parsed, messages: output.messages });
+    return output;
   } catch (error51) {
     if (error51 instanceof Error) {
       return output;
@@ -15447,79 +15592,7 @@ async function runEvent(manager, payload) {
     throw error51;
   }
 }
-function parseToolPayload(payload) {
-  if (!isRecord2(payload)) {
-    return;
-  }
-  const tool = payload;
-  if (!isToolMode(tool.mode)) {
-    return;
-  }
-  switch (tool.mode) {
-    case "add":
-      return typeof tool.content === "string" ? { mode: "add", input: { content: tool.content } } : undefined;
-    case "search":
-      return typeof tool.query === "string" ? { mode: "search", input: { query: tool.query } } : undefined;
-    case "list":
-      return { mode: "list", input: {} };
-    case "delete":
-      return typeof tool.id === "string" ? { mode: "delete", id: tool.id } : undefined;
-    default:
-      return assertNever7(tool.mode);
-  }
-}
-function parseChatPayload(payload) {
-  if (!isRecord2(payload)) {
-    return;
-  }
-  const chat = payload;
-  return typeof chat.sessionID === "string" && typeof chat.prompt === "string" ? { sessionID: chat.sessionID, prompt: chat.prompt } : undefined;
-}
-function parseSystemPayload(payload) {
-  if (!isRecord2(payload))
-    return;
-  const system = payload;
-  if (typeof system.sessionID !== "string")
-    return;
-  return typeof system.refresh === "boolean" ? { sessionID: system.sessionID, refresh: system.refresh } : { sessionID: system.sessionID };
-}
-function parseTextCompletePayload(payload, output) {
-  if (!isRecord2(payload) || !isRecord2(output)) {
-    return;
-  }
-  const textPayload = payload;
-  const textOutput = output;
-  return typeof textPayload.sessionID === "string" && typeof textOutput.text === "string" ? { sessionID: textPayload.sessionID, text: textOutput.text } : undefined;
-}
-function parseIdleEvent(payload) {
-  if (!isRecord2(payload)) {
-    return;
-  }
-  const wrapped = payload;
-  const eventPayload = wrapped.event === undefined ? payload : wrapped.event;
-  if (!isRecord2(eventPayload)) {
-    return;
-  }
-  const event = eventPayload;
-  if (event.type !== "session.idle") {
-    return;
-  }
-  if (typeof event.sessionID === "string") {
-    return { sessionID: event.sessionID };
-  }
-  const properties = event.properties;
-  return isRecord2(properties) && typeof properties["sessionID"] === "string" ? { sessionID: properties["sessionID"] } : undefined;
-}
-function isRecord2(value) {
-  return typeof value === "object" && value !== null;
-}
-function isToolMode(value) {
-  return value === "add" || value === "search" || value === "list" || value === "delete";
-}
-function isSystemOutput(value) {
-  return isRecord2(value) && typeof value["system"] === "string";
-}
-function assertNever7(value) {
+function assertNever8(value) {
   throw new Error(`Unhandled memory plugin variant: ${JSON.stringify(value)}`);
 }
 // node_modules/@opencode-ai/plugin/node_modules/zod/v4/classic/external.js
@@ -16137,7 +16210,7 @@ __export(exports_util2, {
   base64ToUint8Array: () => base64ToUint8Array2,
   assignProp: () => assignProp2,
   assertNotEqual: () => assertNotEqual2,
-  assertNever: () => assertNever8,
+  assertNever: () => assertNever9,
   assertIs: () => assertIs2,
   assertEqual: () => assertEqual2,
   assert: () => assert2,
@@ -16154,7 +16227,7 @@ function assertNotEqual2(val) {
   return val;
 }
 function assertIs2(_arg) {}
-function assertNever8(_x) {
+function assertNever9(_x) {
   throw new Error;
 }
 function assert2(_) {}
@@ -28847,6 +28920,14 @@ async function createMemoryPluginServer(input) {
 `);
       const transformed = await helper.experimental.chat.system.transform({ sessionID }, { system: currentSystem });
       output.system.splice(0, output.system.length, transformed.system);
+    },
+    "experimental.chat.messages.transform": async (_messagesInput, output) => {
+      const sessionID = output.messages.at(-1)?.info.sessionID ?? "default";
+      if (isExtractionSession(sessionID)) {
+        debugLog("hook messages.transform skipped extraction session", { sessionID });
+        return;
+      }
+      await helper.experimental.chat.messages.transform({}, output);
     },
     "experimental.text.complete": async (textInput, output) => {
       if (isExtractionSession(textInput.sessionID)) {
