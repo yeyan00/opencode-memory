@@ -15,14 +15,14 @@ Local-only memory for OpenCode. The plugin extracts durable facts from conversat
 
 ## Install Into OpenCode
 
-Build the bundled plugin:
+This repository includes a prebuilt plugin bundle at `dist/index.js`, so non-developers can install it without compiling TypeScript. Copy `dist/index.js` into one of OpenCode's plugin directories.
+
+Developers can rebuild the bundle from source when needed:
 
 ```bash
 bun install
 bun run build
 ```
-
-The build output is `dist/index.js`. Copy it into one of OpenCode's plugin directories.
 
 ### Project-local install
 

@@ -15,14 +15,14 @@ OpenCode 的本地-only memory 插件。它会从对话中提取长期有效的�
 
 ## 安装到 OpenCode
 
-先构建插件 bundle：
+仓库里已经包含预构建插件 bundle：`dist/index.js`，所以不懂代码的用户也可以不编译 TypeScript，直接复制这个文件安装。把 `dist/index.js` 复制到 OpenCode 的 plugin 目录即可。
+
+开发者需要从源码重新构建时再运行：
 
 ```bash
 bun install
 bun run build
 ```
-
-构建产物是 `dist/index.js`。把它复制到 OpenCode 的 plugin 目录即可。
 
 ### 项目级安装
 
