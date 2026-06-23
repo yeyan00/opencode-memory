@@ -1,0 +1,26 @@
+{
+  "name": "opencode-memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-only OpenCode memory plugin using Bun and TypeScript.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "bun build ./src/index.ts --target=bun --format=esm --outfile=dist/index.js && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test ./tests/**/*.test.ts"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "latest",
+    "@opencode-ai/sdk": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "latest"
+  }
+}

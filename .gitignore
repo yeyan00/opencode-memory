@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+opencode-memory-ui-*.png
+ref/
+.omo
+.codegraph
+.vscode
+.playwright-mcp
+.opencode
+.pi
+*_PLAN.md
+*plan.md
