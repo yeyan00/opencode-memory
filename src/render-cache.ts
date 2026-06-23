@@ -1,4 +1,4 @@
-import { formatMemoryBlock } from "./format"
+import { renderMemoryBlock } from "./memory-injection"
 import type { RenderCacheEntry, RenderInput } from "./types"
 
 /** Session keyed cache; mutation is the purpose of this type. */
@@ -23,7 +23,7 @@ export class RenderCache {
   }
 
   #store(input: RenderInput, generation: number): string {
-    const block = formatMemoryBlock(input.sections)
+    const block = renderMemoryBlock(input)
     this.#entries.set(input.sessionID, {
       hash: input.contentHash,
       block,

@@ -23,6 +23,34 @@ export type RenderCacheEntry = Readonly<{
   generation: number
 }>
 
+export type MessageInfo = Readonly<{
+  id: string
+  sessionID: string
+  role: "user"
+  time: Readonly<{ created: number }>
+  agent: string
+  model: ModelRef
+}>
+
+export type MessageTextPart = Readonly<{
+  id: string
+  sessionID: string
+  messageID: string
+  type: "text"
+  text: string
+  synthetic?: boolean
+  metadata?: Readonly<Record<string, unknown>>
+}>
+
+export type MessageTransformEntry = Readonly<{
+  info: MessageInfo
+  parts: readonly MessageTextPart[]
+}>
+
+export type MessagesTransformOutput = Readonly<{
+  messages: MessageTransformEntry[]
+}>
+
 export type MemoryConfig = Readonly<{
   modelOverride?: ModelRef
 }>

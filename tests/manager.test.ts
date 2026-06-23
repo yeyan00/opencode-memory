@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { MemoryManager } from "../src/manager";
 import { LocalMemoryStore } from "../src/store/local-store";
-import type { ModelResolution } from "../src/types";
+import type { MessageTransformEntry, ModelResolution } from "../src/types";
 
 const unavailableModel = (): Promise<ModelResolution> =>
   Promise.resolve({ kind: "unavailable", reason: "no model" });
@@ -82,23 +82,22 @@ describe("MemoryManager", () => {
     });
   });
 
-  test("onSystemTransform injects cached block and reuses it without refresh", async () => {
+  test("onMessagesTransform injects cached block and reuses it without refresh", async () => {
     await withManager(async (manager) => {
       await manager.addMemory({ content: "Always mention local-only memory", scope: "project" });
-      const firstOutput = await manager.onSystemTransform(
-        { sessionID: "session-1", refresh: true },
-        { system: "Base system" },
-      );
+      await manager.onChatMessage({ sessionID: "session-1", prompt: "local memory" }, { message: "Done" });
+      const firstMessages = createMessages("session-1");
+      await manager.onMessagesTransform({ messages: firstMessages, refresh: true });
+      const first = firstMessages[0]?.parts[0]?.text ?? "";
 
       await manager.addMemory({ content: "New memory should wait for refresh", scope: "project" });
-      const secondOutput = await manager.onSystemTransform(
-        { sessionID: "session-1" },
-        { system: "Base system" },
-      );
+      const secondMessages = createMessages("session-1");
+      await manager.onMessagesTransform({ messages: secondMessages });
+      const second = secondMessages[0]?.parts[0]?.text ?? "";
 
-      expect(firstOutput.system).toContain("Always mention local-only memory");
-      expect(secondOutput.system).toBe(firstOutput.system);
-      expect(secondOutput.system).not.toContain("New memory should wait for refresh");
+      expect(first).toContain("Always mention local-only memory");
+      expect(second).toBe(first);
+      expect(second).not.toContain("New memory should wait for refresh");
     });
   });
 
@@ -124,3 +123,23 @@ describe("MemoryManager", () => {
     }
   });
 });
+
+function createMessages(sessionID: string): MessageTransformEntry[] {
+  return [{
+    info: {
+      id: "msg-user",
+      sessionID,
+      role: "user",
+      time: { created: 1 },
+      agent: "build",
+      model: { providerID: "test", modelID: "test" },
+    },
+    parts: [{
+      id: "part-user",
+      sessionID,
+      messageID: "msg-user",
+      type: "text",
+      text: "Original user prompt",
+    }],
+  }];
+}

@@ -1,12 +1,12 @@
 import { debugLog } from "./debug"
 import type { ExtractionAddOperation, ExtractionContext, MemoryExtractor } from "./extraction/schema"
-import { formatMemoryBlock } from "./format"
+import { MEMORY_SYSTEM_INSTRUCTIONS, injectMemoryMessage } from "./memory-injection"
+import { buildMemorySections, hashMemoryRecords } from "./memory-selection"
 import { SerialQueue } from "./queue"
 import { RenderCache } from "./render-cache"
-import { tokenizeText } from "./search/text-search"
 import { LocalMemoryStore } from "./store/local-store"
 import { resolveOpenCodeMemoryDir } from "./storage-path"
-import type { DeleteMemoryResult, MemoryRecord, MemoryScope, MemorySection, ModelResolution } from "./types"
+import type { DeleteMemoryResult, MemoryRecord, MemoryScope, MessagesTransformOutput, ModelResolution } from "./types"
 
 export type ManagerScopeInput = MemoryScope | MemoryScope["kind"] | undefined
 export type ManagerModelResolver = () => Promise<ModelResolution>
@@ -48,6 +48,11 @@ export type SystemTransformInput = Readonly<{
 
 export type SystemTransformOutput = Readonly<{
   system: string
+}>
+
+export type MessagesTransformInput = Readonly<{
+  messages: MessagesTransformOutput["messages"]
+  refresh?: boolean
 }>
 
 export class MemoryManager {
@@ -99,16 +104,20 @@ export class MemoryManager {
     return output
   }
 
-  async onSystemTransform(input: SystemTransformInput, output: SystemTransformOutput): Promise<SystemTransformOutput> {
+  async onSystemTransform(_input: SystemTransformInput, output: SystemTransformOutput): Promise<SystemTransformOutput> {
+    return { system: `${output.system}\n\n${MEMORY_SYSTEM_INSTRUCTIONS}` }
+  }
+
+  async onMessagesTransform(input: MessagesTransformInput): Promise<void> {
+    const sessionID = input.messages.at(-1)?.info.sessionID ?? "default"
     const records = await this.#store.list({})
-    const latestPrompt = this.#latestPrompts.get(input.sessionID) ?? ""
-    const sections = buildSections(records, input.sessionID, latestPrompt)
-    const contentHash = hashMemories(records)
+    const latestPrompt = this.#latestPrompts.get(sessionID) ?? ""
+    const sections = buildMemorySections(records, sessionID, latestPrompt)
+    const contentHash = hashMemoryRecords(records)
     const renderInput = input.refresh === undefined
-      ? { sessionID: input.sessionID, contentHash, sections }
-      : { sessionID: input.sessionID, contentHash, sections, refresh: input.refresh }
-    const block = this.#cache.render(renderInput)
-    return { system: `${output.system}\n\n${block}` }
+      ? { sessionID, contentHash, sections }
+      : { sessionID, contentHash, sections, refresh: input.refresh }
+    injectMemoryMessage(input.messages, sessionID, sections, this.#cache.render(renderInput))
   }
 
   async onSessionIdle(sessionID: string): Promise<void> {
@@ -218,45 +227,8 @@ async function storeUniqueAdds(store: LocalMemoryStore, operations: readonly Ext
   }
 }
 
-function buildSections(records: readonly MemoryRecord[], sessionID: string, query: string): readonly MemorySection[] {
-  const relevant = relevantRecords(records, sessionID, query)
-  return [
-    section("Global Memory", relevant.filter((record) => record.scope.kind === "global")),
-    section("User Memory", relevant.filter((record) => record.scope.kind === "user")),
-    section("Project Memory", relevant.filter((record) => record.scope.kind === "project")),
-    section("Session Memory", relevant.filter((record) => record.scope.kind === "session")),
-  ].filter((memorySection) => memorySection.items.length > 0)
-}
-
-function relevantRecords(records: readonly MemoryRecord[], sessionID: string, query: string): readonly MemoryRecord[] {
-  const tokens = new Set(tokenizeText(query))
-  return records.filter((record) => {
-    if (record.scope.kind === "global" || record.scope.kind === "user") return true
-    if (record.scope.kind === "session" && record.scope.sessionId !== sessionID) return false
-    return tokens.size === 0 || hasOverlap(record, tokens)
-  })
-}
-
-function section(title: string, records: readonly MemoryRecord[]): MemorySection {
-  return { title, items: records.map((record) => record.content) }
-}
-
-function hashMemories(records: readonly MemoryRecord[]): string {
-  return JSON.stringify(records.map((record) => [record.id, record.updatedAt, record.content]))
-}
-
 function isAddOperation(operation: ExtractionContext extends never ? never : unknown): operation is ExtractionAddOperation {
   return typeof operation === "object" && operation !== null && "type" in operation && operation.type === "add"
-}
-
-function hasOverlap(record: MemoryRecord, queryTokens: ReadonlySet<string>): boolean {
-  const memoryTokens = new Set([...tokenizeText(record.content), ...record.tags.flatMap((tag) => tokenizeText(tag))])
-  for (const token of queryTokens) {
-    if (memoryTokens.has(token)) {
-      return true
-    }
-  }
-  return false
 }
 
 function normalizeContent(content: string): string {
@@ -280,4 +252,4 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected scope: ${value}`)
 }
 
-export { formatMemoryBlock }
+export { renderMemoryBlock as formatMemoryBlock } from "./memory-injection"
