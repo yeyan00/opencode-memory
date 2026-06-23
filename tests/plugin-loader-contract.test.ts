@@ -60,6 +60,7 @@ describe("OpenCode plugin loader contract", () => {
     // Then: hook keys match @opencode-ai/plugin Hooks, not nested helper shape.
     expect(typeof hooks["chat.message"]).toBe("function")
     expect(typeof hooks["experimental.chat.system.transform"]).toBe("function")
+    expect(typeof hooks["experimental.chat.messages.transform"]).toBe("function")
     expect(typeof hooks["experimental.text.complete"]).toBe("function")
     expect(typeof hooks.event).toBe("function")
     expect(hooks["command.execute.before"]).toBeUndefined()
@@ -143,6 +144,7 @@ describe("OpenCode plugin loader contract", () => {
     // Then: backwards-compatible direct helper surface is still present.
     expect(typeof helper.chat.message).toBe("function")
     expect(typeof helper.experimental.chat.system.transform).toBe("function")
+    expect(typeof helper.experimental.chat.messages.transform).toBe("function")
     expect(typeof helper.event).toBe("function")
   })
 })

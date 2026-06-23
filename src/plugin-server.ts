@@ -51,6 +51,14 @@ export async function createMemoryPluginServer(input: MemoryPluginInput): Promis
       const transformed = await helper.experimental.chat.system.transform({ sessionID }, { system: currentSystem })
       output.system.splice(0, output.system.length, transformed.system)
     },
+    "experimental.chat.messages.transform": async (_messagesInput, output) => {
+      const sessionID = output.messages.at(-1)?.info.sessionID ?? "default"
+      if (isExtractionSession(sessionID)) {
+        debugLog("hook messages.transform skipped extraction session", { sessionID })
+        return
+      }
+      await helper.experimental.chat.messages.transform({}, output)
+    },
     "experimental.text.complete": async (textInput, output) => {
       if (isExtractionSession(textInput.sessionID)) {
         debugLog("hook text.complete skipped extraction session", { sessionID: textInput.sessionID })
