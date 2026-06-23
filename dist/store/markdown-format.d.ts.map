@@ -1,1 +1,0 @@
-{"version":3,"file":"markdown-format.d.ts","sourceRoot":"","sources":["../../src/store/markdown-format.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,YAAY,EAAE,WAAW,EAAmB,MAAM,UAAU,CAAA;AAM1E,wBAAgB,sBAAsB,CAAC,KAAK,EAAE,WAAW,EAAE,OAAO,EAAE,SAAS,YAAY,EAAE,GAAG,MAAM,CAUnG;AAED,wBAAgB,qBAAqB,CAAC,QAAQ,EAAE,MAAM,EAAE,KAAK,EAAE,WAAW,GAAG,SAAS,YAAY,EAAE,CA6BnG"}

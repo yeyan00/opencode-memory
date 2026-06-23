@@ -1,1 +1,0 @@
-{"version":3,"file":"render-cache.d.ts","sourceRoot":"","sources":["../src/render-cache.ts"],"names":[],"mappings":"AACA,OAAO,KAAK,EAAE,gBAAgB,EAAE,WAAW,EAAE,MAAM,SAAS,CAAA;AAE5D,iEAAiE;AACjE,qBAAa,WAAW;;IAGtB,MAAM,CAAC,KAAK,EAAE,WAAW,GAAG,MAAM;IAalC,GAAG,CAAC,SAAS,EAAE,MAAM,GAAG,gBAAgB,GAAG,SAAS;CAcrD"}

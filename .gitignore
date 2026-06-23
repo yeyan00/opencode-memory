@@ -1,6 +1,9 @@
 node_modules/
 coverage/
 *.tsbuildinfo
+dist/**
+!dist/
+!dist/index.js
 opencode-memory-ui-*.png
 ref/
 .omo
