@@ -8,7 +8,7 @@ OpenCode 的本地-only memory 插件。它会从对话中提取长期有效的�
 
 - 把 memory 存成本机可读的 Markdown 文件。
 - 自动提取时使用 OpenCode 自己配置的模型路径。
-- 通过 OpenCode 的 system prompt transform hook 注入 memory。
+- system prompt 只保留稳定 memory instructions，动态 memory 通过 OpenCode message transform hook 注入。
 - 插件加载后自动启动本地 Web UI：`http://127.0.0.1:3765`。
 - 不依赖 mem0、托管向量库、外部数据库或 provider-specific API key。
 - 默认不向 agent 暴露 `memory` tool。
@@ -117,10 +117,10 @@ Do not push to git remotes unless the user explicitly asks.
 ### 注入流程
 
 1. OpenCode 在发送 prompt 给模型前调用 `experimental.chat.system.transform`。
-2. 插件从 Markdown store 加载本地 memory。
-3. memory 按 scope 分组。
-4. 插件把 advisory `<opencode-memory>` block 追加到 system prompt。
-5. 模型收到的 memory 是 system background context，不是 user message，也不是 tool result。
+2. 插件只把稳定的 memory instructions 追加到 system prompt。
+3. OpenCode 使用 outgoing message list 调用 `experimental.chat.messages.transform`。
+4. 插件从 Markdown store 加载本地 memory，并按 scope 分组。
+5. 插件插入一条 advisory synthetic memory context message，其中包含 `<opencode-memory>` block。
 
 注入示例：
 
@@ -138,11 +138,9 @@ These memories are durable background context. Do not repeat these memories unle
 
 这个 block 是 advisory context。当前用户请求优先级仍然高于 memory 内容。
 
-### Prompt cache 优化路线
+### Prompt cache 行为
 
-当前实现通过 system prompt 注入 memory，因为这是目前最可靠的 OpenCode hook。功能上这是正确的，但如果 project memory 经常变化，跨 session 的 system prompt 也会变化，从而降低 provider prompt cache 命中率。
-
-更适合 cache 的未来设计是：system prompt 只保留稳定的 memory instructions，把动态 memory 内容放到更靠后的 context/message 层；前提是 OpenCode 暴露合适的 hook。在那之前，插件通过 per-session render cache 保持同一 session 内的 memory block 稳定，并对 project/session memory 做 relevance filter。
+system prompt 只包含稳定的 memory instructions。动态 memory 内容通过 `experimental.chat.messages.transform` 插入到更靠后的 message context，因此 provider-cache-friendly 的 system prompt prefix 可以跨 session 保持稳定。插件也会用 per-session render cache 保持同一 session 内 memory block 稳定，并对 project/session memory 做 relevance filter。
 
 ## Web UI
 
@@ -202,6 +200,7 @@ flowchart TD
   E --> F[Capture user prompts]
   E --> G[Capture assistant responses]
   E --> H[Transform system prompt]
+  E --> I[Transform chat messages]
 ```
 
 ### Memory update pipeline
@@ -235,11 +234,13 @@ sequenceDiagram
   participant M as Model
 
   O->>P: experimental.chat.system.transform
+  P-->>O: System prompt plus stable memory instructions
+  O->>P: experimental.chat.messages.transform
   P->>S: Load all scoped memories
   S-->>P: Memory records
   P->>P: Always include global and user memories
   P->>P: Filter project and session memories by relevance
-  P-->>O: System prompt plus opencode-memory block
+  P-->>O: Messages plus synthetic opencode-memory context
   O->>M: Send transformed prompt
 ```
 
