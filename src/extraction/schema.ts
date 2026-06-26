@@ -32,9 +32,11 @@ const NoopOperationSchema = z.object({
   reason: z.string().min(1),
 })
 
-export const ExtractionPayloadSchema = z.object({
-  operations: z.array(z.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema])),
-})
+const OperationSchema = z.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema])
+
+export const ExtractionPayloadSchema = z.preprocess(normalizePayloadInput, z.object({
+  operations: z.array(OperationSchema),
+}))
 
 export type ExtractionOperation = z.infer<typeof ExtractionPayloadSchema>["operations"][number]
 export type ExtractionAddOperation = Extract<ExtractionOperation, { readonly type: "add" }>
@@ -77,6 +79,16 @@ export function parseExtractionUnknown(value: unknown): ExtractionResult {
   return operations.length === 0 ? { kind: "no-operations" } : { kind: "captured", operations }
 }
 
+function normalizePayloadInput(value: unknown): unknown {
+  if (isRecord(value) && Array.isArray(value["operations"])) {
+    return value
+  }
+  if (isRecord(value) && typeof value["type"] === "string") {
+    return { operations: [value] }
+  }
+  return value
+}
+
 function normalizeScopeInput(value: unknown): unknown {
   switch (value) {
     case "global":
@@ -102,6 +114,10 @@ function normalizeOperation(operation: ExtractionOperation): ExtractionOperation
     default:
       return assertNever(operation)
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
 }
 
 function extractJson(value: string): string {

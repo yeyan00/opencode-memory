@@ -1055,7 +1055,7 @@ var SYSTEM_RULES = [
   "Return noop when the fact is already represented, too uncertain, transient, or confidence would be below 0.7.",
   "Preserve the same language as the source memory when writing content.",
   "Use concise tags that help retrieval.",
-  "Return only JSON matching one of these operation forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }."
+  "Return only JSON as { operations: [...] }. Each operation must match one of these forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }."
 ];
 function buildExtractionPrompt(context) {
   return [
@@ -15418,9 +15418,10 @@ var NoopOperationSchema = exports_external.object({
   type: exports_external.literal("noop"),
   reason: exports_external.string().min(1)
 });
-var ExtractionPayloadSchema = exports_external.object({
-  operations: exports_external.array(exports_external.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema]))
-});
+var OperationSchema = exports_external.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema]);
+var ExtractionPayloadSchema = exports_external.preprocess(normalizePayloadInput, exports_external.object({
+  operations: exports_external.array(OperationSchema)
+}));
 function parseExtractionText(value) {
   try {
     return parseExtractionUnknown(JSON.parse(extractJson(value)));
@@ -15438,6 +15439,15 @@ function parseExtractionUnknown(value) {
   }
   const operations = parsed.data.operations.map(normalizeOperation);
   return operations.length === 0 ? { kind: "no-operations" } : { kind: "captured", operations };
+}
+function normalizePayloadInput(value) {
+  if (isRecord(value) && Array.isArray(value["operations"])) {
+    return value;
+  }
+  if (isRecord(value) && typeof value["type"] === "string") {
+    return { operations: [value] };
+  }
+  return value;
 }
 function normalizeScopeInput(value) {
   switch (value) {
@@ -15463,6 +15473,9 @@ function normalizeOperation(operation) {
     default:
       return assertNever7(operation);
   }
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null;
 }
 function extractJson(value) {
   const fenced2 = value.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -15523,28 +15536,28 @@ function buildPromptInput(sessionID, prompt, model, directory) {
   return directory === undefined ? { path: { id: sessionID }, body } : { path: { id: sessionID }, query: { directory }, body };
 }
 function parseCreatedSessionID(value) {
-  if (isRecord(value) && typeof value["id"] === "string") {
+  if (isRecord2(value) && typeof value["id"] === "string") {
     return value["id"];
   }
-  const data = isRecord(value) ? value["data"] : undefined;
-  return isRecord(data) && typeof data["id"] === "string" ? data["id"] : undefined;
+  const data = isRecord2(value) ? value["data"] : undefined;
+  return isRecord2(data) && typeof data["id"] === "string" ? data["id"] : undefined;
 }
 function parsePromptResponse(value) {
   const payload = unwrapData(value);
-  const info = isRecord(payload) ? payload["info"] : undefined;
-  const structured = isRecord(info) ? info["structured"] : undefined;
+  const info = isRecord2(payload) ? payload["info"] : undefined;
+  const structured = isRecord2(info) ? info["structured"] : undefined;
   if (ExtractionPayloadSchema.safeParse(structured).success) {
     return parseExtractionUnknown(structured);
   }
   return parseTextParts(payload);
 }
 function parseTextParts(value) {
-  const parts = isRecord(value) ? value["parts"] : undefined;
+  const parts = isRecord2(value) ? value["parts"] : undefined;
   if (!Array.isArray(parts)) {
     return { kind: "no-operations" };
   }
   for (const part of parts) {
-    if (isRecord(part) && part["type"] === "text" && typeof part["text"] === "string") {
+    if (isRecord2(part) && part["type"] === "text" && typeof part["text"] === "string") {
       const result = parseExtractionText(part["text"]);
       if (result.kind === "captured") {
         return result;
@@ -15554,10 +15567,10 @@ function parseTextParts(value) {
   return { kind: "no-operations" };
 }
 function unwrapData(value) {
-  const data = isRecord(value) ? value["data"] : undefined;
-  return isRecord(data) ? data : value;
+  const data = isRecord2(value) ? value["data"] : undefined;
+  return isRecord2(data) ? data : value;
 }
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null;
 }
 
@@ -15578,7 +15591,7 @@ async function resolveModel(input) {
 
 // src/plugin-payloads.ts
 function parseToolPayload(payload) {
-  if (!isRecord2(payload))
+  if (!isRecord3(payload))
     return;
   const tool = payload;
   if (!isToolMode(tool.mode))
@@ -15597,13 +15610,13 @@ function parseToolPayload(payload) {
   }
 }
 function parseChatPayload(payload) {
-  if (!isRecord2(payload))
+  if (!isRecord3(payload))
     return;
   const chat = payload;
   return typeof chat.sessionID === "string" && typeof chat.prompt === "string" ? { sessionID: chat.sessionID, prompt: chat.prompt } : undefined;
 }
 function parseSystemPayload(payload) {
-  if (!isRecord2(payload))
+  if (!isRecord3(payload))
     return;
   const system = payload;
   if (typeof system.sessionID !== "string")
@@ -15611,24 +15624,24 @@ function parseSystemPayload(payload) {
   return typeof system.refresh === "boolean" ? { sessionID: system.sessionID, refresh: system.refresh } : { sessionID: system.sessionID };
 }
 function parseMessagesPayload(payload) {
-  if (!isRecord2(payload))
+  if (!isRecord3(payload))
     return {};
   const messages = payload;
   return typeof messages.refresh === "boolean" ? { refresh: messages.refresh } : {};
 }
 function parseTextCompletePayload(payload, output) {
-  if (!isRecord2(payload) || !isRecord2(output))
+  if (!isRecord3(payload) || !isRecord3(output))
     return;
   const textPayload = payload;
   const textOutput = output;
   return typeof textPayload.sessionID === "string" && typeof textOutput.text === "string" ? { sessionID: textPayload.sessionID, text: textOutput.text } : undefined;
 }
 function parseIdleEvent(payload) {
-  if (!isRecord2(payload))
+  if (!isRecord3(payload))
     return;
   const wrapped = payload;
   const eventPayload = wrapped.event === undefined ? payload : wrapped.event;
-  if (!isRecord2(eventPayload))
+  if (!isRecord3(eventPayload))
     return;
   const event = eventPayload;
   if (event.type !== "session.idle")
@@ -15636,15 +15649,15 @@ function parseIdleEvent(payload) {
   if (typeof event.sessionID === "string")
     return { sessionID: event.sessionID };
   const properties = event.properties;
-  return isRecord2(properties) && typeof properties["sessionID"] === "string" ? { sessionID: properties["sessionID"] } : undefined;
+  return isRecord3(properties) && typeof properties["sessionID"] === "string" ? { sessionID: properties["sessionID"] } : undefined;
 }
 function isSystemOutput(value) {
-  return isRecord2(value) && typeof value["system"] === "string";
+  return isRecord3(value) && typeof value["system"] === "string";
 }
 function isMessagesOutput(value) {
-  return isRecord2(value) && Array.isArray(value["messages"]);
+  return isRecord3(value) && Array.isArray(value["messages"]);
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null;
 }
 function isToolMode(value) {

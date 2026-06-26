@@ -13,7 +13,7 @@ const SYSTEM_RULES = [
   "Return noop when the fact is already represented, too uncertain, transient, or confidence would be below 0.7.",
   "Preserve the same language as the source memory when writing content.",
   "Use concise tags that help retrieval.",
-  "Return only JSON matching one of these operation forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }.",
+  "Return only JSON as { operations: [...] }. Each operation must match one of these forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }.",
 ] as const
 
 export function buildExtractionPrompt(context: ExtractionContext): string {

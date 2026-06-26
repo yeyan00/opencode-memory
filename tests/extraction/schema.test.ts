@@ -99,6 +99,34 @@ describe("parseExtractionText", () => {
     }
   })
 
+  test("Given single operation object When parsing JSON Then it wraps it as operations array", () => {
+    // Given: real extraction models may return the operation object directly.
+    const response = JSON.stringify({
+      type: "add",
+      scope: "user",
+      content: "User prefers direct concise answers.",
+      tags: ["style"],
+      confidence: 0.88,
+    })
+
+    // When: parsing the response.
+    const result = parseExtractionText(response)
+
+    // Then: the parser accepts the singleton operation for compatibility.
+    expect(result.kind).toBe("captured")
+    if (result.kind === "captured") {
+      expect(result.operations).toEqual([
+        {
+          type: "add",
+          scope: { kind: "user", userId: "default" },
+          content: "User prefers direct concise answers.",
+          tags: ["style"],
+          confidence: 0.88,
+        },
+      ])
+    }
+  })
+
   test("Given invalid JSON When parsing Then it fails open with no operations", () => {
     // Given: malformed model output.
     const response = "not json"
