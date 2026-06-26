@@ -47,6 +47,7 @@ describe("createOpenCodeExtractor", () => {
     // When: extracting without an explicit model override.
     const extractor = createOpenCodeExtractor({ client, directory: "C:/repo" })
     const result = await extractor.extract({
+      sessionID: "session-1",
       previousMemories: [],
       request: "Remember Bun tests.",
       assistantResponse: "Noted.",
@@ -100,6 +101,7 @@ describe("createOpenCodeExtractor", () => {
     // When: extracting with an explicit model override.
     const extractor = createOpenCodeExtractor({ client, model })
     const result = await extractor.extract({
+      sessionID: "session-1",
       previousMemories: [],
       request: "Always typecheck.",
       assistantResponse: "I will typecheck before completion.",
@@ -147,6 +149,7 @@ describe("createOpenCodeExtractor", () => {
 
     // When: extracting from a response without structured output.
     const result = await createOpenCodeExtractor({ client }).extract({
+      sessionID: "session-1",
       previousMemories: [],
       request: "Use focused tests.",
       assistantResponse: "I will add a focused adapter test.",
@@ -181,12 +184,14 @@ describe("createOpenCodeExtractor", () => {
 
     // When: extraction cannot produce valid operations.
     const thrown = await createOpenCodeExtractor({ client: throwingClient }).extract({
+      sessionID: "session-1",
       previousMemories: [],
       request: "capture",
       assistantResponse: "capture",
       toolsUsed: [],
     })
     const malformed = await createOpenCodeExtractor({ client: malformedClient }).extract({
+      sessionID: "session-1",
       previousMemories: [],
       request: "capture",
       assistantResponse: "capture",

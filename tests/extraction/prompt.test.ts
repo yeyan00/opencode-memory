@@ -6,6 +6,7 @@ describe("buildExtractionPrompt", () => {
   test("Given extraction context When building prompt Then it includes Markdown context sections", () => {
     // Given: a session turn with previous memory, assistant response, and tools.
     const prompt = buildExtractionPrompt({
+      sessionID: "session-1",
       previousMemories: [
         { id: "mem_tests", scope: { kind: "project", projectId: "default" }, content: "Use Bun for tests.", tags: ["tests"], source: "auto-extraction" },
         { id: "mem_style", scope: { kind: "user", userId: "default" }, content: "Keep replies concise.", tags: ["style"], source: "manual" },
@@ -32,6 +33,7 @@ describe("buildExtractionPrompt", () => {
   test("Given extraction context When building prompt Then it includes durable capture, compact-overlap skip, scope, tag, and language rules", () => {
     // Given: a minimal session turn.
     const prompt = buildExtractionPrompt({
+      sessionID: "session-1",
       previousMemories: [],
       request: "记住我喜欢中文回答。",
       assistantResponse: "好的，我会用中文回答。",
@@ -58,6 +60,7 @@ describe("buildExtractionPrompt", () => {
   test("Given remember/test wording When building prompt Then it instructs normalization into reusable requirements", () => {
     // Given: a user asks to remember a testing practice.
     const prompt = buildExtractionPrompt({
+      sessionID: "session-1",
       previousMemories: [],
       request: "请记住：这个项目需要真实运行测试。",
       assistantResponse: "好的，我会记住。",

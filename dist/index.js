@@ -783,6 +783,7 @@ ${MEMORY_SYSTEM_INSTRUCTIONS}` };
       const previousMemories = selectExtractionMemoryContext(records, sessionID, prompt);
       debugLog("extraction start", { sessionID, previousMemoryCount: previousMemories.length, totalMemoryCount: records.length, promptLength: prompt.length });
       await this.#extractAndStore({
+        sessionID,
         previousMemories,
         request: prompt,
         assistantResponse: this.#latestResponses.get(sessionID) ?? "",
@@ -799,7 +800,7 @@ ${MEMORY_SYSTEM_INSTRUCTIONS}` };
       if (result?.kind !== "captured")
         return;
       debugLog("store extraction operations", { operationCount: result.operations.length });
-      await storeExtractionOperations(this.#store, result.operations);
+      await storeExtractionOperations(this.#store, context.sessionID, result.operations);
     } catch (error) {
       if (!(error instanceof Error))
         throw error;
@@ -836,11 +837,11 @@ function normalizeScope(scope) {
       return assertNever4(scope);
   }
 }
-async function storeExtractionOperations(store, operations) {
+async function storeExtractionOperations(store, sessionID, operations) {
   const seen = new Set((await store.list({})).map((record) => normalizeContent(record.content)));
   for (const operation of operations) {
     if (isAddOperation(operation)) {
-      await storeUniqueAdd(store, seen, operation);
+      await storeUniqueAdd(store, seen, sessionID, operation);
       continue;
     }
     if (isUpdateOperation(operation)) {
@@ -848,7 +849,7 @@ async function storeExtractionOperations(store, operations) {
     }
   }
 }
-async function storeUniqueAdd(store, seen, operation) {
+async function storeUniqueAdd(store, seen, sessionID, operation) {
   const content = operation.content.trim();
   const key = normalizeContent(content);
   if (content.length === 0) {
@@ -868,8 +869,12 @@ async function storeUniqueAdd(store, seen, operation) {
     debugLog("memory add skipped", { reason: duplicate.reason, existingId: duplicate.record.id, scope: operation.scope, content });
     return;
   }
+  if (isDefaultSessionScope(operation.scope) && await hasAnySessionMemory(store, sessionID)) {
+    debugLog("memory add skipped", { reason: "default-session-already-has-memory", scope: operation.scope, content });
+    return;
+  }
   seen.add(key);
-  const record = await store.add({ scope: operation.scope, content, tags: operation.tags, source: "auto-extraction" });
+  const record = await store.add({ scope: resolveSessionScope(operation.scope, sessionID), content, tags: operation.tags, source: "auto-extraction" });
   debugLog("memory added", { id: record.id, scope: operation.scope, content });
 }
 async function storeUpdate(store, seen, operation) {
@@ -910,7 +915,7 @@ function selectExtractionMemoryContext(records, sessionID, prompt) {
 function shouldIncludeExtractionMemory(record, sessionID, promptTokens) {
   if (record.scope.kind === "global" || record.scope.kind === "user")
     return true;
-  if (record.scope.kind === "session" && record.scope.sessionId === sessionID)
+  if (record.scope.kind === "session" && (record.scope.sessionId === sessionID || record.scope.sessionId === "default"))
     return true;
   if (promptTokens.size === 0)
     return true;
@@ -930,6 +935,15 @@ function extractionScore(record, promptTokens) {
   score += Math.round(tokenOverlapRatio(record.content, promptTokens) * 20);
   score += record.tags.some((tag) => tokenOverlapRatio(tag, promptTokens) > 0) ? 4 : 0;
   return score;
+}
+function resolveSessionScope(scope, sessionID) {
+  return isDefaultSessionScope(scope) ? { kind: "session", sessionId: sessionID } : scope;
+}
+function isDefaultSessionScope(scope) {
+  return scope.kind === "session" && scope.sessionId === "default";
+}
+async function hasAnySessionMemory(store, sessionID) {
+  return (await store.list({})).some((record) => record.scope.kind === "session" && (record.scope.sessionId === sessionID || record.scope.sessionId === "default"));
 }
 function findNearDuplicate(records, scope, content) {
   const normalized = normalizeContent(content);

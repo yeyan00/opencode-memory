@@ -197,6 +197,71 @@ describe("MemoryManager automatic extraction", () => {
     })
   })
 
+  test("Given extractor adds default session memory When session idles Then manager writes it to the actual session", async () => {
+    // Given: an extractor returns shorthand/default session scope.
+    const extractor: MemoryExtractor = {
+      extract: () => Promise.resolve({
+        kind: "captured",
+        operations: [
+          {
+            type: "add",
+            scope: { kind: "session", sessionId: "default" },
+            content: "Current session should use the real session id.",
+            tags: ["session"],
+            confidence: 0.95,
+          },
+        ],
+      }),
+    }
+
+    await withExtractingManager(extractor, async (manager) => {
+      await manager.onChatMessage({ sessionID: "session-real", prompt: "Remember this for this session." }, { message: "Done." })
+
+      // When: extraction stores a default-scoped session memory.
+      manager.onSessionIdle("session-real")
+      await manager.drain(500)
+
+      // Then: it is rewritten to the current session id instead of sessions/default.md.
+      expect((await manager.listMemories({ scope: { kind: "session", sessionId: "session-real" } })).map((memory) => memory.content)).toEqual([
+        "Current session should use the real session id.",
+      ])
+      expect(await manager.listMemories({ scope: { kind: "session", sessionId: "default" } })).toEqual([])
+    })
+  })
+
+  test("Given default session already has memory When extractor adds another default session memory Then add is skipped", async () => {
+    // Given: a legacy sessions/default.md memory and an extractor that adds another default session memory.
+    const extractor: MemoryExtractor = {
+      extract: () => Promise.resolve({
+        kind: "captured",
+        operations: [
+          {
+            type: "add",
+            scope: { kind: "session", sessionId: "default" },
+            content: "Another current task note that should not grow default session memory.",
+            tags: ["session"],
+            confidence: 0.95,
+          },
+        ],
+      }),
+    }
+
+    await withExtractingManager(extractor, async (manager) => {
+      await manager.addMemory({ content: "Existing default session memory.", scope: "session" })
+      await manager.onChatMessage({ sessionID: "session-real", prompt: "Remember another session note." }, { message: "Done." })
+
+      // When: extraction tries to append another default-scoped session memory.
+      manager.onSessionIdle("session-real")
+      await manager.drain(500)
+
+      // Then: the manager does not grow session memories.
+      expect((await manager.listMemories({ scope: { kind: "session", sessionId: "default" } })).map((memory) => memory.content)).toEqual([
+        "Existing default session memory.",
+      ])
+      expect(await manager.listMemories({ scope: { kind: "session", sessionId: "session-real" } })).toEqual([])
+    })
+  })
+
   test("Given extractor throws or returns duplicate empty candidates When session idles Then manager fails open and skips invalid adds", async () => {
     // Given: one throwing extractor and one extractor with duplicate/empty candidates.
     const throwingExtractor: MemoryExtractor = { extract: () => Promise.reject(new Error("extract failed")) }

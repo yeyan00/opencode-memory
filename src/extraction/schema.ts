@@ -46,6 +46,7 @@ export type ExtractionResult =
 export type ExtractionMemoryContext = Pick<MemoryRecord, "id" | "scope" | "content" | "tags" | "source">
 
 export type ExtractionContext = Readonly<{
+  sessionID: string
   previousMemories: readonly ExtractionMemoryContext[]
   request: string
   assistantResponse: string
