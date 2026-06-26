@@ -67,6 +67,38 @@ describe("parseExtractionText", () => {
     }
   })
 
+  test("Given update operation When parsing JSON Then it returns normalized update operation", () => {
+    // Given: an extraction response that updates an existing memory instead of adding a duplicate.
+    const response = JSON.stringify({
+      operations: [
+        {
+          type: "update",
+          id: "mem_existing",
+          content: "Use Bun for tests and typecheck before completion.",
+          tags: ["tests", "tooling", "tests"],
+          confidence: 0.91,
+        },
+      ],
+    })
+
+    // When: parsing the response at the LLM boundary.
+    const result = parseExtractionText(response)
+
+    // Then: the update operation is captured and tags are deduplicated.
+    expect(result.kind).toBe("captured")
+    if (result.kind === "captured") {
+      expect(result.operations).toEqual([
+        {
+          type: "update",
+          id: "mem_existing",
+          content: "Use Bun for tests and typecheck before completion.",
+          tags: ["tests", "tooling"],
+          confidence: 0.91,
+        },
+      ])
+    }
+  })
+
   test("Given invalid JSON When parsing Then it fails open with no operations", () => {
     // Given: malformed model output.
     const response = "not json"

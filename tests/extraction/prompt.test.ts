@@ -6,7 +6,10 @@ describe("buildExtractionPrompt", () => {
   test("Given extraction context When building prompt Then it includes Markdown context sections", () => {
     // Given: a session turn with previous memory, assistant response, and tools.
     const prompt = buildExtractionPrompt({
-      previousMemories: ["Use Bun for tests.", "Keep replies concise."],
+      previousMemories: [
+        { id: "mem_tests", scope: { kind: "project", projectId: "default" }, content: "Use Bun for tests.", tags: ["tests"], source: "auto-extraction" },
+        { id: "mem_style", scope: { kind: "user", userId: "default" }, content: "Keep replies concise.", tags: ["style"], source: "manual" },
+      ],
       request: "Please add automatic memory capture.",
       assistantResponse: "Implemented a fail-open extractor.",
       toolsUsed: ["read(package.json)", "edit(src/manager.ts)"],
@@ -14,7 +17,10 @@ describe("buildExtractionPrompt", () => {
 
     // When/Then: the prompt follows the expected opencode-mem-style Markdown sections.
     expect(prompt).toContain("## Previous Memory Context")
-    expect(prompt).toContain("- Use Bun for tests.")
+    expect(prompt).toContain("- id: mem_tests")
+    expect(prompt).toContain("scope: project/default")
+    expect(prompt).toContain("content: Use Bun for tests.")
+    expect(prompt).toContain("source: auto-extraction")
     expect(prompt).toContain("## User Request")
     expect(prompt).toContain("Please add automatic memory capture.")
     expect(prompt).toContain("## Assistant Response")
@@ -45,6 +51,7 @@ describe("buildExtractionPrompt", () => {
     expect(prompt).toContain("tags")
     expect(prompt).toContain("same language")
     expect(prompt).toContain("add")
+    expect(prompt).toContain("update")
     expect(prompt).toContain("noop")
   })
 

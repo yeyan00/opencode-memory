@@ -68,6 +68,47 @@ describe("MemoryManager automatic extraction", () => {
     })
   })
 
+  test("Given extractor updates existing memory When session idles Then old memory is replaced without growing the store", async () => {
+    // Given: an existing durable memory and an extractor that refines it.
+    let existingId = ""
+    const extractor: MemoryExtractor = {
+      extract: () => Promise.resolve<ExtractionResult>({
+        kind: "captured",
+        operations: [
+          {
+            type: "update",
+            id: existingId,
+            content: "Use Bun tests and typecheck before completion.",
+            tags: ["tests", "tooling"],
+            confidence: 0.95,
+          },
+        ],
+      }),
+    }
+
+    await withExtractingManager(extractor, async (manager) => {
+      existingId = (await manager.addMemory({
+        content: "Use Bun tests before completion.",
+        scope: "project",
+        tags: ["tests"],
+      })).id
+      await manager.onChatMessage(
+        { sessionID: "session-1", prompt: "Also typecheck before completion." },
+        { message: "Updated testing requirement." },
+      )
+
+      // When: the session becomes idle.
+      manager.onSessionIdle("session-1")
+      await manager.drain(500)
+
+      // Then: the existing record is updated instead of appending a second memory.
+      const memories = await manager.listMemories({ scope: "project" })
+      expect(memories.map((memory) => memory.content)).toEqual(["Use Bun tests and typecheck before completion."])
+      expect(memories[0]?.id).toBe(existingId)
+      expect(memories[0]?.tags).toEqual(["tests", "tooling"])
+    })
+  })
+
   test("Given no latest prompt When session idles Then extractor is skipped", async () => {
     // Given: an extractor that records attempts.
     let attempts = 0
@@ -86,6 +127,73 @@ describe("MemoryManager automatic extraction", () => {
       // Then: extraction is skipped.
       expect(attempts).toBe(0)
       expect(await manager.listMemories({})).toEqual([])
+    })
+  })
+
+  test("Given extractor add overlaps existing memory When session idles Then add is skipped to avoid growth", async () => {
+    // Given: an existing memory and an extractor that incorrectly returns an add instead of update.
+    const extractor: MemoryExtractor = {
+      extract: () => Promise.resolve({
+        kind: "captured",
+        operations: [
+          {
+            type: "add",
+            scope: { kind: "project", projectId: "default" },
+            content: "Use Bun tests and typecheck before completion.",
+            tags: ["tests", "tooling"],
+            confidence: 0.95,
+          },
+        ],
+      }),
+    }
+
+    await withExtractingManager(extractor, async (manager) => {
+      await manager.addMemory({
+        content: "Use Bun tests before completion.",
+        scope: "project",
+        tags: ["tests"],
+      })
+      await manager.onChatMessage(
+        { sessionID: "session-1", prompt: "Also typecheck before completion." },
+        { message: "Updated testing requirement." },
+      )
+
+      // When: extraction returns a near-duplicate add.
+      manager.onSessionIdle("session-1")
+      await manager.drain(500)
+
+      // Then: the manager does not append a second overlapping memory.
+      const memories = await manager.listMemories({ scope: "project" })
+      expect(memories.map((memory) => memory.content)).toEqual(["Use Bun tests before completion."])
+    })
+  })
+
+  test("Given many previous memories When session idles Then extractor receives bounded relevant memory context", async () => {
+    // Given: many unrelated project memories and a few always-included memories.
+    let previousMemoryCount = 0
+    const extractor: MemoryExtractor = {
+      extract: (context) => {
+        previousMemoryCount = context.previousMemories.length
+        return Promise.resolve({ kind: "no-operations" })
+      },
+    }
+
+    await withExtractingManager(extractor, async (manager) => {
+      await manager.addMemory({ content: "Global rule should be visible.", scope: "global" })
+      await manager.addMemory({ content: "User preference should be visible.", scope: "user" })
+      for (let index = 0; index < 120; index += 1) {
+        await manager.addMemory({ content: `Unrelated gardening note ${index}.`, scope: "project" })
+      }
+      await manager.addMemory({ content: "Use TypeScript typecheck before completion.", scope: "project", tags: ["typecheck"] })
+      await manager.onChatMessage({ sessionID: "session-1", prompt: "Remember typecheck guidance." }, { message: "Done." })
+
+      // When: extraction starts.
+      manager.onSessionIdle("session-1")
+      await manager.drain(500)
+
+      // Then: the context is bounded and excludes most unrelated project memories.
+      expect(previousMemoryCount).toBeLessThanOrEqual(80)
+      expect(previousMemoryCount).toBe(3)
     })
   })
 

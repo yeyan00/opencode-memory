@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import type { MemoryRecord } from "../types"
+
 const ScopedObjectSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("global") }),
   z.object({ kind: z.literal("user"), userId: z.string().min(1) }),
@@ -17,23 +19,34 @@ const AddOperationSchema = z.object({
   confidence: z.number().min(0).max(1),
 })
 
+const UpdateOperationSchema = z.object({
+  type: z.literal("update"),
+  id: z.string().min(1),
+  content: z.string().min(1),
+  tags: z.array(z.string().min(1)).default([]),
+  confidence: z.number().min(0).max(1),
+})
+
 const NoopOperationSchema = z.object({
   type: z.literal("noop"),
   reason: z.string().min(1),
 })
 
 export const ExtractionPayloadSchema = z.object({
-  operations: z.array(z.discriminatedUnion("type", [AddOperationSchema, NoopOperationSchema])),
+  operations: z.array(z.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema])),
 })
 
 export type ExtractionOperation = z.infer<typeof ExtractionPayloadSchema>["operations"][number]
 export type ExtractionAddOperation = Extract<ExtractionOperation, { readonly type: "add" }>
+export type ExtractionUpdateOperation = Extract<ExtractionOperation, { readonly type: "update" }>
 export type ExtractionResult =
   | Readonly<{ kind: "captured"; operations: readonly ExtractionOperation[] }>
   | Readonly<{ kind: "no-operations" }>
 
+export type ExtractionMemoryContext = Pick<MemoryRecord, "id" | "scope" | "content" | "tags" | "source">
+
 export type ExtractionContext = Readonly<{
-  previousMemories: readonly string[]
+  previousMemories: readonly ExtractionMemoryContext[]
   request: string
   assistantResponse: string
   toolsUsed: readonly string[]
@@ -81,6 +94,7 @@ function normalizeScopeInput(value: unknown): unknown {
 function normalizeOperation(operation: ExtractionOperation): ExtractionOperation {
   switch (operation.type) {
     case "add":
+    case "update":
       return { ...operation, tags: [...new Set(operation.tags)].sort() }
     case "noop":
       return operation

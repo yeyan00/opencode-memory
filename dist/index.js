@@ -779,8 +779,9 @@ ${MEMORY_SYSTEM_INSTRUCTIONS}` };
       if (prompt === undefined || this.#extractor === undefined || this.#lastExtractedPrompts.get(sessionID) === prompt) {
         return;
       }
-      const previousMemories = (await this.#store.list({})).map((record) => record.content);
-      debugLog("extraction start", { sessionID, previousMemoryCount: previousMemories.length, promptLength: prompt.length });
+      const records = await this.#store.list({});
+      const previousMemories = selectExtractionMemoryContext(records, sessionID, prompt);
+      debugLog("extraction start", { sessionID, previousMemoryCount: previousMemories.length, totalMemoryCount: records.length, promptLength: prompt.length });
       await this.#extractAndStore({
         previousMemories,
         request: prompt,
@@ -797,9 +798,8 @@ ${MEMORY_SYSTEM_INSTRUCTIONS}` };
       debugLog("extractor returned", { kind: result?.kind });
       if (result?.kind !== "captured")
         return;
-      const adds = result.operations.filter(isAddOperation);
-      debugLog("store add operations", { operationCount: result.operations.length, addCount: adds.length });
-      await storeUniqueAdds(this.#store, adds);
+      debugLog("store extraction operations", { operationCount: result.operations.length });
+      await storeExtractionOperations(this.#store, result.operations);
     } catch (error) {
       if (!(error instanceof Error))
         throw error;
@@ -836,33 +836,172 @@ function normalizeScope(scope) {
       return assertNever4(scope);
   }
 }
-async function storeUniqueAdds(store, operations) {
+async function storeExtractionOperations(store, operations) {
   const seen = new Set((await store.list({})).map((record) => normalizeContent(record.content)));
   for (const operation of operations) {
-    const content = operation.content.trim();
-    const key = normalizeContent(content);
-    if (content.length === 0) {
-      debugLog("memory add skipped", { reason: "empty", scope: operation.scope });
+    if (isAddOperation(operation)) {
+      await storeUniqueAdd(store, seen, operation);
       continue;
     }
-    if (seen.has(key)) {
-      debugLog("memory add skipped", { reason: "duplicate", scope: operation.scope, content });
-      continue;
+    if (isUpdateOperation(operation)) {
+      await storeUpdate(store, seen, operation);
     }
-    if (operation.confidence < 0.7) {
-      debugLog("memory add skipped", { reason: "low-confidence", confidence: operation.confidence, scope: operation.scope, content });
-      continue;
-    }
-    seen.add(key);
-    const record = await store.add({ scope: operation.scope, content, tags: operation.tags, source: "auto-extraction" });
-    debugLog("memory added", { id: record.id, scope: operation.scope, content });
   }
+}
+async function storeUniqueAdd(store, seen, operation) {
+  const content = operation.content.trim();
+  const key = normalizeContent(content);
+  if (content.length === 0) {
+    debugLog("memory add skipped", { reason: "empty", scope: operation.scope });
+    return;
+  }
+  if (seen.has(key)) {
+    debugLog("memory add skipped", { reason: "duplicate", scope: operation.scope, content });
+    return;
+  }
+  if (operation.confidence < 0.7) {
+    debugLog("memory add skipped", { reason: "low-confidence", confidence: operation.confidence, scope: operation.scope, content });
+    return;
+  }
+  const duplicate = findNearDuplicate(await store.list({}), operation.scope, content);
+  if (duplicate !== undefined) {
+    debugLog("memory add skipped", { reason: duplicate.reason, existingId: duplicate.record.id, scope: operation.scope, content });
+    return;
+  }
+  seen.add(key);
+  const record = await store.add({ scope: operation.scope, content, tags: operation.tags, source: "auto-extraction" });
+  debugLog("memory added", { id: record.id, scope: operation.scope, content });
+}
+async function storeUpdate(store, seen, operation) {
+  const content = operation.content.trim();
+  if (content.length === 0) {
+    debugLog("memory update skipped", { reason: "empty", id: operation.id });
+    return;
+  }
+  if (operation.confidence < 0.7) {
+    debugLog("memory update skipped", { reason: "low-confidence", confidence: operation.confidence, id: operation.id, content });
+    return;
+  }
+  const result = await store.update({ id: operation.id, content, tags: operation.tags });
+  if (result.kind === "not-found") {
+    debugLog("memory update skipped", { reason: "not-found", id: operation.id, content });
+    return;
+  }
+  seen.add(normalizeContent(content));
+  debugLog("memory updated", { id: result.record.id, content });
 }
 function isAddOperation(operation) {
   return typeof operation === "object" && operation !== null && "type" in operation && operation.type === "add";
 }
+function isUpdateOperation(operation) {
+  return typeof operation === "object" && operation !== null && "type" in operation && operation.type === "update";
+}
+function selectExtractionMemoryContext(records, sessionID, prompt) {
+  const tokens = new Set(tokenizeForSimilarity(prompt));
+  const candidates = records.filter((record) => shouldIncludeExtractionMemory(record, sessionID, tokens)).sort((left, right) => extractionPriority(left, right, tokens));
+  return candidates.slice(0, 80).map((record) => ({
+    id: record.id,
+    scope: record.scope,
+    content: record.content,
+    tags: record.tags,
+    source: record.source
+  }));
+}
+function shouldIncludeExtractionMemory(record, sessionID, promptTokens) {
+  if (record.scope.kind === "global" || record.scope.kind === "user")
+    return true;
+  if (record.scope.kind === "session" && record.scope.sessionId === sessionID)
+    return true;
+  if (promptTokens.size === 0)
+    return true;
+  return tokenOverlapRatio(record.content, promptTokens) > 0 || record.tags.some((tag) => tokenOverlapRatio(tag, promptTokens) > 0);
+}
+function extractionPriority(left, right, promptTokens) {
+  return extractionScore(right, promptTokens) - extractionScore(left, promptTokens) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+}
+function extractionScore(record, promptTokens) {
+  let score = 0;
+  if (record.scope.kind === "global")
+    score += 8;
+  if (record.scope.kind === "user")
+    score += 7;
+  if (record.scope.kind === "session")
+    score += 6;
+  score += Math.round(tokenOverlapRatio(record.content, promptTokens) * 20);
+  score += record.tags.some((tag) => tokenOverlapRatio(tag, promptTokens) > 0) ? 4 : 0;
+  return score;
+}
+function findNearDuplicate(records, scope, content) {
+  const normalized = normalizeContent(content);
+  const sameScopeRecords = records.filter((record) => scopesEqual3(record.scope, scope));
+  const exact = sameScopeRecords.find((record) => normalizeContent(record.content) === normalized);
+  if (exact !== undefined)
+    return { record: exact, reason: "duplicate" };
+  const contentTokens = new Set(tokenizeForSimilarity(content));
+  if (contentTokens.size < 4)
+    return;
+  for (const record of sameScopeRecords) {
+    const recordTokens = new Set(tokenizeForSimilarity(record.content));
+    if (recordTokens.size < 4)
+      continue;
+    if (containsMostTokens(contentTokens, recordTokens) || containsMostTokens(recordTokens, contentTokens)) {
+      return { record, reason: "near-duplicate-containment" };
+    }
+    const overlap = jaccardSimilarity(contentTokens, recordTokens);
+    if (overlap >= 0.82)
+      return { record, reason: "near-duplicate-overlap" };
+  }
+  return;
+}
 function normalizeContent(content) {
   return content.trim().toLowerCase().replaceAll(/\s+/g, " ");
+}
+function tokenizeForSimilarity(value) {
+  return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+function tokenOverlapRatio(value, tokens) {
+  const valueTokens = new Set(tokenizeForSimilarity(value));
+  if (valueTokens.size === 0 || tokens.size === 0)
+    return 0;
+  let overlap = 0;
+  for (const token of valueTokens) {
+    if (tokens.has(token))
+      overlap += 1;
+  }
+  return overlap / valueTokens.size;
+}
+function containsMostTokens(left, right) {
+  if (left.size === 0 || right.size === 0)
+    return false;
+  let overlap = 0;
+  for (const token of left) {
+    if (right.has(token))
+      overlap += 1;
+  }
+  return overlap / Math.min(left.size, right.size) >= 0.9;
+}
+function jaccardSimilarity(left, right) {
+  let intersection = 0;
+  for (const token of left) {
+    if (right.has(token))
+      intersection += 1;
+  }
+  const union = new Set([...left, ...right]).size;
+  return union === 0 ? 0 : intersection / union;
+}
+function scopesEqual3(left, right) {
+  switch (left.kind) {
+    case "global":
+      return right.kind === "global";
+    case "user":
+      return right.kind === "user" && left.userId === right.userId;
+    case "project":
+      return right.kind === "project" && left.projectId === right.projectId;
+    case "session":
+      return right.kind === "session" && left.sessionId === right.sessionId;
+    default:
+      return assertNever4(left);
+  }
 }
 function extractAssistantText(output) {
   if (typeof output === "string") {
@@ -896,10 +1035,13 @@ var SYSTEM_RULES = [
   "Rewrite 'remember this' requests into durable fact statements; do not preserve phrases like 'please remember', 'remember that', or '\u8BF7\u8BB0\u4F4F'.",
   "When a memory is about testing this plugin, store it only if it describes a reusable project testing requirement, not a one-off test run or temporary verification note.",
   "Use global scope for facts that apply everywhere, user scope for personal preferences, project scope for repository conventions, and session scope only for durable current-task decisions.",
-  "Return add operations only when confidence is at least 0.7; otherwise return noop with a short reason.",
+  "Prefer update over add when the new fact revises, corrects, refines, or extends an existing memory; use the exact id from Previous Memory Context.",
+  "Be conservative when updating manual-source memories: update them only when the user explicitly revises that durable fact.",
+  "Return add only for genuinely new durable facts that are not already represented by Previous Memory Context.",
+  "Return noop when the fact is already represented, too uncertain, transient, or confidence would be below 0.7.",
   "Preserve the same language as the source memory when writing content.",
   "Use concise tags that help retrieval.",
-  "Return only JSON matching the schema: { operations: [{ type: 'add', scope, content, tags, confidence }] } or { operations: [{ type: 'noop', reason }] }."
+  "Return only JSON matching one of these operation forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }."
 ];
 function buildExtractionPrompt(context) {
   return [
@@ -923,7 +1065,37 @@ function buildExtractionPrompt(context) {
 `);
 }
 function formatList(items) {
-  return items.length === 0 ? ["- None"] : items.map((item) => `- ${item}`);
+  if (items.length === 0)
+    return ["- None"];
+  return items.map((item) => {
+    if (typeof item === "string")
+      return `- ${item}`;
+    return [
+      `- id: ${item.id}`,
+      `  scope: ${formatScope(item.scope)}`,
+      `  content: ${item.content}`,
+      `  tags: ${item.tags.length === 0 ? "None" : item.tags.join(", ")}`,
+      `  source: ${item.source}`
+    ].join(`
+`);
+  });
+}
+function formatScope(scope) {
+  switch (scope.kind) {
+    case "global":
+      return "global";
+    case "user":
+      return `user/${scope.userId}`;
+    case "project":
+      return `project/${scope.projectId}`;
+    case "session":
+      return `session/${scope.sessionId}`;
+    default:
+      return assertNever5(scope);
+  }
+}
+function assertNever5(value) {
+  throw new Error(`Unexpected memory scope: ${JSON.stringify(value)}`);
 }
 function fenced(value) {
   return ["---", value, "---"].join(`
@@ -1587,7 +1759,7 @@ __export(exports_util, {
   base64ToUint8Array: () => base64ToUint8Array,
   assignProp: () => assignProp,
   assertNotEqual: () => assertNotEqual,
-  assertNever: () => assertNever5,
+  assertNever: () => assertNever6,
   assertIs: () => assertIs,
   assertEqual: () => assertEqual,
   assert: () => assert,
@@ -1604,7 +1776,7 @@ function assertNotEqual(val) {
   return val;
 }
 function assertIs(_arg) {}
-function assertNever5(_x) {
+function assertNever6(_x) {
   throw new Error("Unexpected value in exhaustive check");
 }
 function assert(_) {}
@@ -15221,12 +15393,19 @@ var AddOperationSchema = exports_external.object({
   tags: exports_external.array(exports_external.string().min(1)).default([]),
   confidence: exports_external.number().min(0).max(1)
 });
+var UpdateOperationSchema = exports_external.object({
+  type: exports_external.literal("update"),
+  id: exports_external.string().min(1),
+  content: exports_external.string().min(1),
+  tags: exports_external.array(exports_external.string().min(1)).default([]),
+  confidence: exports_external.number().min(0).max(1)
+});
 var NoopOperationSchema = exports_external.object({
   type: exports_external.literal("noop"),
   reason: exports_external.string().min(1)
 });
 var ExtractionPayloadSchema = exports_external.object({
-  operations: exports_external.array(exports_external.discriminatedUnion("type", [AddOperationSchema, NoopOperationSchema]))
+  operations: exports_external.array(exports_external.discriminatedUnion("type", [AddOperationSchema, UpdateOperationSchema, NoopOperationSchema]))
 });
 function parseExtractionText(value) {
   try {
@@ -15263,18 +15442,19 @@ function normalizeScopeInput(value) {
 function normalizeOperation(operation) {
   switch (operation.type) {
     case "add":
+    case "update":
       return { ...operation, tags: [...new Set(operation.tags)].sort() };
     case "noop":
       return operation;
     default:
-      return assertNever6(operation);
+      return assertNever7(operation);
   }
 }
 function extractJson(value) {
   const fenced2 = value.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return fenced2?.[1]?.trim() ?? value.trim();
 }
-function assertNever6(value) {
+function assertNever7(value) {
   throw new Error(`Unexpected extraction operation: ${JSON.stringify(value)}`);
 }
 
@@ -15399,7 +15579,7 @@ function parseToolPayload(payload) {
     case "delete":
       return typeof tool.id === "string" ? { mode: "delete", id: tool.id } : undefined;
     default:
-      return assertNever7(tool.mode);
+      return assertNever8(tool.mode);
   }
 }
 function parseChatPayload(payload) {
@@ -15456,7 +15636,7 @@ function isRecord2(value) {
 function isToolMode(value) {
   return value === "add" || value === "search" || value === "list" || value === "delete";
 }
-function assertNever7(value) {
+function assertNever8(value) {
   throw new Error(`Unhandled memory plugin variant: ${JSON.stringify(value)}`);
 }
 
@@ -15512,7 +15692,7 @@ async function runTool(manager, payload) {
       case "delete":
         return { ok: true, result: await manager.deleteMemory({ id: parsed.id }) };
       default:
-        return assertNever8(parsed);
+        return assertNever9(parsed);
     }
   } catch (error51) {
     return { ok: false, error: error51 instanceof Error ? error51.message : "Memory tool failed" };
@@ -15592,7 +15772,7 @@ async function runEvent(manager, payload) {
     throw error51;
   }
 }
-function assertNever8(value) {
+function assertNever9(value) {
   throw new Error(`Unhandled memory plugin variant: ${JSON.stringify(value)}`);
 }
 // node_modules/@opencode-ai/plugin/node_modules/zod/v4/classic/external.js
@@ -16210,7 +16390,7 @@ __export(exports_util2, {
   base64ToUint8Array: () => base64ToUint8Array2,
   assignProp: () => assignProp2,
   assertNotEqual: () => assertNotEqual2,
-  assertNever: () => assertNever9,
+  assertNever: () => assertNever10,
   assertIs: () => assertIs2,
   assertEqual: () => assertEqual2,
   assert: () => assert2,
@@ -16227,7 +16407,7 @@ function assertNotEqual2(val) {
   return val;
 }
 function assertIs2(_arg) {}
-function assertNever9(_x) {
+function assertNever10(_x) {
   throw new Error;
 }
 function assert2(_) {}

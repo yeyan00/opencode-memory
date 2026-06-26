@@ -7,10 +7,13 @@ const SYSTEM_RULES = [
   "Rewrite 'remember this' requests into durable fact statements; do not preserve phrases like 'please remember', 'remember that', or '请记住'.",
   "When a memory is about testing this plugin, store it only if it describes a reusable project testing requirement, not a one-off test run or temporary verification note.",
   "Use global scope for facts that apply everywhere, user scope for personal preferences, project scope for repository conventions, and session scope only for durable current-task decisions.",
-  "Return add operations only when confidence is at least 0.7; otherwise return noop with a short reason.",
+  "Prefer update over add when the new fact revises, corrects, refines, or extends an existing memory; use the exact id from Previous Memory Context.",
+  "Be conservative when updating manual-source memories: update them only when the user explicitly revises that durable fact.",
+  "Return add only for genuinely new durable facts that are not already represented by Previous Memory Context.",
+  "Return noop when the fact is already represented, too uncertain, transient, or confidence would be below 0.7.",
   "Preserve the same language as the source memory when writing content.",
   "Use concise tags that help retrieval.",
-  "Return only JSON matching the schema: { operations: [{ type: 'add', scope, content, tags, confidence }] } or { operations: [{ type: 'noop', reason }] }.",
+  "Return only JSON matching one of these operation forms: { type: 'add', scope, content, tags, confidence }, { type: 'update', id, content, tags, confidence }, or { type: 'noop', reason }.",
 ] as const
 
 export function buildExtractionPrompt(context: ExtractionContext): string {
@@ -34,8 +37,37 @@ export function buildExtractionPrompt(context: ExtractionContext): string {
   ].join("\n")
 }
 
-function formatList(items: readonly string[]): readonly string[] {
-  return items.length === 0 ? ["- None"] : items.map((item) => `- ${item}`)
+function formatList(items: ExtractionContext["previousMemories"] | readonly string[]): readonly string[] {
+  if (items.length === 0) return ["- None"]
+  return items.map((item) => {
+    if (typeof item === "string") return `- ${item}`
+    return [
+      `- id: ${item.id}`,
+      `  scope: ${formatScope(item.scope)}`,
+      `  content: ${item.content}`,
+      `  tags: ${item.tags.length === 0 ? "None" : item.tags.join(", ")}`,
+      `  source: ${item.source}`,
+    ].join("\n")
+  })
+}
+
+function formatScope(scope: ExtractionContext["previousMemories"][number]["scope"]): string {
+  switch (scope.kind) {
+    case "global":
+      return "global"
+    case "user":
+      return `user/${scope.userId}`
+    case "project":
+      return `project/${scope.projectId}`
+    case "session":
+      return `session/${scope.sessionId}`
+    default:
+      return assertNever(scope)
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unexpected memory scope: ${JSON.stringify(value)}`)
 }
 
 function fenced(value: string): string {
